@@ -381,6 +381,10 @@ void TPLogWrite(NSString *format, ...)
 	   placement. */
 	[[TPServerController defaultController] rearmReturnBorderAfterWake];
 	
+	/* The display wake itself keeps the hardware cursor hidden until real HID
+	   input; injected events do not clear that state (2026-12-17). */
+	[[TPServerController defaultController] restoreCursorAfterWake];
+	
 	if(!full)
 		return;
 	

@@ -1,7 +1,7 @@
 # teleport-pro
 ## A Virtual KVM for macOS
 
-[![Release](https://img.shields.io/badge/release-v1.4.12-blue)](https://github.com/Zomnus/teleport-pro/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.4.13-blue)](https://github.com/Zomnus/teleport-pro/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%2012%2B-lightgrey)](#installation)
 
 Use one keyboard and pointing device to control multiple Macs.
@@ -11,9 +11,9 @@ Use one keyboard and pointing device to control multiple Macs.
 
 ---
 
-## 本次优化说明（v1.4 → v1.4.12）
+## 本次优化说明（v1.4 → v1.4.13）
 
-本仓库 fork 自 [johndbritton/teleport](https://github.com/johndbritton/teleport)（原始作者 [abyssoft](https://github.com/abyssoft)）。上游已停止维护，本项目独立维护、不再与上游同步，仅保留来源记录。针对两台 Mac 之间切换键鼠时的「顺滑度」完成了一轮性能优化与稳定性修复，当前版本为 **v1.4.12**。
+本仓库 fork 自 [johndbritton/teleport](https://github.com/johndbritton/teleport)（原始作者 [abyssoft](https://github.com/abyssoft)）。上游已停止维护，本项目独立维护、不再与上游同步，仅保留来源记录。针对两台 Mac 之间切换键鼠时的「顺滑度」完成了一轮性能优化与稳定性修复，当前版本为 **v1.4.13**。
 
 完整的技术分析、延迟拆解、风险与实施记录见：
 
@@ -140,10 +140,20 @@ Use one keyboard and pointing device to control multiple Macs.
 - 附带修复：模态错误弹窗加 60 秒自动关闭（弹窗不可见时主线程永久卡死的「假死」路径）；Bonjour 探活 ping 的逐行输出从 `NSLog` 降级为调试日志，不再刷屏。
 - 协议未变，`PROTOCOL_VERSION` 仍为 21。
 
+#### v1.4.13 修复：通用控制残留的隐藏光标与中途断连的透明重连
+
+- 现象一（鼠标不见了）：上一次通过通用控制从 mini 返回 Air，下一次用 teleport 从 Air 切到 mini 时，指针已经能在 mini 上悬停、点击，但光标不可见，只有触摸板手势后才出现。
+  - 根因：Universal Control 在 mini 上持有一个私有的「Hide Pointer Assertion」（WindowServer 日志：`Obscured cursor (connection)`）；断言期间 `CGDisplayShowCursor` 被忽略，teleport 无法恢复系统光标。同时旧会话在 UC 返回后仍保持「被控」状态，下一次切换命中重复请求分支，不重建会话也不重置光标，问题因此必然复现。
+  - 修复：切换瞬间（新建会话与重复请求两条路径）强制 `CGDisplayShowCursor` 并执行一次真实光标 warp；若 WindowServer 仍拒绝显示，则在被控端渲染一个置顶、点击穿透的软件光标，按 hotspot 对齐、60Hz 跟随真实光标位置，系统光标恢复可见或会话结束时自动移除。被控期间每 0.25 秒检查一次，兼顾显示器唤醒、全屏应用与 Space 切换。
+- 现象二（中途断连）：AWDL/通用控制与 Wi-Fi 分时共享射频时，连接偶发短暂中断，旧逻辑直接结束会话并把用户丢回本机。
+  - 修复：客户端在会话中连接断开时后台重连（1 秒间隔、最多 6 次），服务端复用仍然存活的会话；重连期间不播放切换音、不重复显示 bezel、不重复传输剪贴板/文件。连接关闭原因（对端 FIN、发送 errno、本地关闭）写入持久化日志，便于复盘。
+- 构建：`MACOSX_DEPLOYMENT_TARGET` 提升到 12.0（Xcode 27 支持的最低版本，与 README 声明一致）；Hardened Runtime 下为 ad-hoc 内嵌的 Sparkle 增加 `com.apple.security.cs.disable-library-validation`，否则启动时 dyld 会以 Team ID 不匹配拒绝加载。
+- 协议兼容：重连请求仅追加一个可选键，旧服务端会忽略；`PROTOCOL_VERSION` 仍为 21。
+
 ### 兼容性提示
 
 - `PROTOCOL_VERSION = 21`：两台 Mac 必须同时升级到 v1.4.x，否则会提示协议版本不匹配（预期行为，避免新旧混用导致事件格式错乱）。
-- v1.4.4 ~ v1.4.12 均未改动协议，与 v1.4.2 / v1.4.3 可互通。
+- v1.4.4 ~ v1.4.13 均未改动协议，与 v1.4.2 / v1.4.3 可互通。
 - UDP 指针通道是可选项：两端都升级时自动启用，任一条件不满足（旧版本、防火墙、端口占用）都会自动回落到纯 TCP，不需要手动配置。
 - 首次运行仍需在「系统设置 → 隐私与安全性 → 辅助功能」中授权。
 

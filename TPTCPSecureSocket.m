@@ -306,15 +306,17 @@ OSStatus _TPTCPSecureSocketWrite(SSLConnectionRef connection, const void *data, 
 	if(_enableEncryption) {
 		size_t dataLength = [data length];
 		size_t dataProcessed = 0;
-		int stalledAttempts = 500; // up to ~500ms of back-pressure
-		
+		/* Same tolerance as the plaintext path: AWDL time-sharing can stall
+		   the Wi-Fi link for seconds, not milliseconds. */
+		int stalledAttempts = 5000; // up to ~5s of back-pressure
+
 		while(dataProcessed < dataLength) {
 			size_t processed = 0;
 			OSStatus err;
 			[_sslLock lock];
 			err = SSLWrite(_contextRef, ([data bytes] + dataProcessed), (dataLength - dataProcessed), &processed);
 			[_sslLock unlock];
-			
+
 			if(err != noErr) {
 				if(err == errSSLWouldBlock && stalledAttempts-- > 0) {
 					usleep(1000);
@@ -325,8 +327,8 @@ OSStatus _TPTCPSecureSocketWrite(SSLConnectionRef connection, const void *data, 
 			}
 			dataProcessed += processed;
 		}
-		
-		return YES;		
+
+		return YES;
 	}
 	else {
 		return [super _writeData:data];

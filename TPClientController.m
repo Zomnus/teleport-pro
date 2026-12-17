@@ -53,6 +53,12 @@
 #define CONTROL_REQUEST_TIMEOUT 2.0
 #define CONTROL_REQUEST_MAX_RETRIES 1
 
+/* Session keep-alive: a mid-session drop is usually a short Wi-Fi stall (the
+   radio is timeshared with AWDL when Universal Control is active), not a dead
+   peer. Retry in the background for a while before giving up. */
+#define SESSION_RECONNECT_DELAY 1.0
+#define SESSION_RECONNECT_MAX_ATTEMPTS 6
+
 static TPClientController * _defaultClientController = nil;
 
 @interface TPClientController (Internal)
@@ -67,6 +73,11 @@ static TPClientController * _defaultClientController = nil;
 - (void)_abortControlRequestForHost:(TPRemoteHost*)host;
 - (void)_beginBufferingForPendingSwitchToHost:(TPRemoteHost*)remoteHost;
 - (void)_cancelBufferingForPendingSwitch;
+
+/* Session keep-alive. */
+- (void)_scheduleSessionReconnect;
+- (void)_cancelSessionReconnect;
+- (void)_sessionReconnectTimerFired:(NSTimer*)timer;
 
 /* Optional UDP pointer channel. */
 - (void)_startPointerChannelWithToken:(uint64_t)token;
@@ -226,10 +237,12 @@ static TPClientController * _defaultClientController = nil;
 	
 	/* The Mac may have gone to sleep in the middle of a switch. Anything that
 	   was negotiated, cached or buffered across the sleep is unusable now. */
+	[self _cancelSessionReconnect];
+
 	if(_state == TPClientControllingState) {
 		[self stopControl];
 	}
-	
+
 	[self _cancelControlRequestTimer];
 	[self _cancelBufferingForPendingSwitch];
 	_controlRequestRetries = 0;
@@ -478,6 +491,101 @@ static TPClientController * _defaultClientController = nil;
 
 
 #pragma mark -
+#pragma mark Session keep-alive
+
+- (BOOL)beginSessionReconnectToHost:(TPRemoteHost*)host
+{
+	/* Only a live session qualifies: an explicit stop, a lock/sleep teardown or
+	   a failed switch must not start reconnecting. */
+	if(host == nil || _state != TPClientControllingState)
+		return NO;
+
+	TPLog(@"client: connection lost mid-session (%@), reconnecting to %@",
+		  [[[self currentConnection] socket] closeReason] ?: @"unknown",
+		  [host computerName] ?: [host identifier]);
+
+	/* Tear the session down locally but keep the cursor hidden and the screen
+	   awake: from the user's point of view the session never ended. */
+	[[self eventsController] stopGettingEvents];
+	[self _stopPointerChannel];
+	[self setCurrentConnection:nil];
+	_state = TPClientIdleState;
+
+	_sessionReconnectHost = host;
+	_sessionReconnectAttempts = 0;
+	_transparentReconnect = YES;
+
+	[self _scheduleSessionReconnect];
+
+	return YES;
+}
+
+- (void)_scheduleSessionReconnect
+{
+	/* Only replace the timer: the attempt counter and the target host must
+	   survive across retries. */
+	[_sessionReconnectTimer invalidate];
+
+	_sessionReconnectTimer = [NSTimer timerWithTimeInterval:SESSION_RECONNECT_DELAY
+													 target:self
+												   selector:@selector(_sessionReconnectTimerFired:)
+												   userInfo:nil
+													repeats:NO];
+	[[NSRunLoop mainRunLoop] addTimer:_sessionReconnectTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)_cancelSessionReconnect
+{
+	[_sessionReconnectTimer invalidate];
+	_sessionReconnectTimer = nil;
+	_sessionReconnectAttempts = 0;
+	_sessionReconnectHost = nil;
+	_transparentReconnect = NO;
+}
+
+- (void)_sessionReconnectTimerFired:(NSTimer*)timer
+{
+	_sessionReconnectTimer = nil;
+
+	TPRemoteHost * host = _sessionReconnectHost;
+	if(host == nil || _state != TPClientIdleState) {
+		[self _cancelSessionReconnect];
+		return;
+	}
+
+	if(_sessionReconnectAttempts >= SESSION_RECONNECT_MAX_ATTEMPTS ||
+	   [host hostState] == TPHostPeeredOfflineState) {
+		TPLog(@"client: reconnect to %@ gave up after %ld attempts",
+			  [host computerName] ?: [host identifier], (long)_sessionReconnectAttempts);
+		/* The session is over for real: end the keep-alive cycle first, then
+		   restore the cursor and the borders with a plain stop. */
+		[self _cancelSessionReconnect];
+		[[self eventsController] cleanupGettingEvents];
+		[self stopControlWithDisconnect:NO];
+		return;
+	}
+
+	_sessionReconnectAttempts++;
+
+	/* Keep the movement performed while reconnecting so it can be replayed
+	   once the server acknowledges, exactly like a regular switch. */
+	[self _beginBufferingForPendingSwitchToHost:host];
+
+	_pendingControlHost = host;
+	_pendingControlLocation = NSMakePoint(-1.0, -1.0);
+
+	if(![[TPConnectionsManager manager] connectToHost:host withDelegate:self infoDict:nil]) {
+		[self _cancelBufferingForPendingSwitch];
+		_pendingControlHost = nil;
+		[self _scheduleSessionReconnect];
+		return;
+	}
+
+	_state = TPClientConnectingState;
+}
+
+
+#pragma mark -
 #pragma mark Pointer channel (UDP)
 
 - (uint32_t)_ipv4AddressForString:(NSString*)addressString
@@ -705,8 +813,15 @@ static TPClientController * _defaultClientController = nil;
 - (BOOL)sendStartControlRequestForConnection:(TPNetworkConnection*)connection withInfoDict:(NSDictionary*)infoDict
 {
 	TPRemoteHost * controlledHost = [connection connectedHost];
-	
+
 	NSPoint mousePosition = [infoDict[TPMousePositionKey] pointValue];
+
+	BOOL reconnect = _transparentReconnect &&
+		(controlledHost != nil &&
+		 [_pendingControlHost identifier] != nil &&
+		 [[_pendingControlHost identifier] isEqualToString:[controlledHost identifier]]);
+	if(reconnect)
+		_sessionRestoring = YES;
 	
 	[self setCurrentConnection:connection];
 	
@@ -726,14 +841,21 @@ static TPClientController * _defaultClientController = nil;
 //	mousePosition.y = NSHeight(serverScreenRect) - (NSMinY(hotRect) + mouseLocation.y - NSMinY(serverScreenRect));
 	
 	_infoDict = infoDict; // XXX do this better
-	
+
+	if(!reconnect)
+		_sessionRestoring = NO;
+
 	/* Initiate connection */
 	NSDictionary * clientOptions = [self _clientOptionsForRemoteHost:controlledHost];
-	TPMessage * message = [TPMessage messageWithType:TPControlRequestMsgType
-										 andInfoDict:@{TPScreenIndexKey: [NSData dataWithInt:[controlledHost sharedScreenIndex]],
-													  TPScreenPlacementKey: [NSData dataWithRect:screenPlacement],
-													  TPMousePositionKey: [NSData dataWithPoint:mousePosition],
-													  TPSwitchOptionsKey: clientOptions}];
+	NSMutableDictionary * requestInfo = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+										 [NSData dataWithInt:[controlledHost sharedScreenIndex]], TPScreenIndexKey,
+										 [NSData dataWithRect:screenPlacement], TPScreenPlacementKey,
+										 [NSData dataWithPoint:mousePosition], TPMousePositionKey,
+										 clientOptions, TPSwitchOptionsKey,
+										 nil];
+	if(reconnect)
+		requestInfo[TPMsgControlReconnectKey] = @YES;
+	TPMessage * message = [TPMessage messageWithType:TPControlRequestMsgType andInfoDict:requestInfo];
 	
 	if(![[self currentConnection] sendMessage:message])
 		return NO;
@@ -769,18 +891,21 @@ static TPClientController * _defaultClientController = nil;
 	/* Deactivate hot borders */
 	[self updateTriggersAndShowVisualHint:NO];
 	
-	/* Activate bezel */
-	if(![[TPPreferencesManager sharedPreferencesManager] boolForPref:HIDE_CONTROL_BEZEL]) {
+	/* Activate bezel (a reconnect keeps the one already on screen). */
+	if(!_sessionRestoring && ![[TPPreferencesManager sharedPreferencesManager] boolForPref:HIDE_CONTROL_BEZEL]) {
 		[[TPBezelController defaultController] showBezelWithControlledHost:controlledHost];
 	}
-	
-	/* Play sound */
-	if([[TPPreferencesManager sharedPreferencesManager] boolForPref:PLAY_SWITCH_SOUND]) {
+
+	/* A transparent reconnect resumes the same session: no switch sound and no
+	   pasteboard/file transfers (they already ran when the session started). */
+	if(!_sessionRestoring && [[TPPreferencesManager sharedPreferencesManager] boolForPref:PLAY_SWITCH_SOUND]) {
 		[self playSwitchSound];
 	}
-	
-	/* Begin transfers */
-	[self beginTransfersWithInfoDict:_infoDict];
+
+	if(!_sessionRestoring) {
+		/* Begin transfers */
+		[self beginTransfersWithInfoDict:_infoDict];
+	}
 	_infoDict = nil;
 	
 	/* Activate events recorder */
@@ -801,7 +926,14 @@ static TPClientController * _defaultClientController = nil;
 	[self _cancelControlRequestTimer];
 	_controlRequestRetries = 0;
 	_pendingControlHost = nil;
-	
+
+	if(_sessionRestoring) {
+		TPLog(@"client: session to %@ restored after connection drop",
+			  [controlledHost computerName] ?: [controlledHost identifier]);
+		[self _cancelSessionReconnect];
+	}
+	_sessionRestoring = NO;
+
 	_state = TPClientControllingState;
 }
 
@@ -915,8 +1047,20 @@ static TPClientController * _defaultClientController = nil;
 
 - (void)stopControl
 {
+	/* A connection lost mid-session is usually a short Wi-Fi stall (the radio
+	   is timeshared with AWDL while Universal Control is active). Keep the
+	   session alive and reconnect in the background instead of dropping the
+	   user back to the local Mac. */
+	if(_state == TPClientControllingState) {
+		TPRemoteHost * host = [[self currentConnection] connectedHost];
+		if([self beginSessionReconnectToHost:host])
+			return;
+
+		/* No host to reconnect to (connection already gone): plain stop. */
+		[[self eventsController] cleanupGettingEvents];
+	}
+
 	[super stopControl];
-	[[self eventsController] cleanupGettingEvents];
 }
 
 - (void)stopControlWithDisconnect:(BOOL)disconnect
@@ -957,15 +1101,18 @@ static TPClientController * _defaultClientController = nil;
 	}
 	
 	_state = TPClientIdleState;
-	
+
 	[self _cancelControlRequestTimer];
 	[self _cancelBufferingForPendingSwitch];
 	_controlRequestRetries = 0;
 	_pendingControlHost = nil;
-	
+
+	/* An explicit stop also ends any keep-alive attempt in flight. */
+	[self _cancelSessionReconnect];
+
 	/* Update hot borders */
 	[self updateTriggersAndShowVisualHint:NO];
-	
+
 	[super stopControlWithDisconnect:disconnect];
 }
 
@@ -1102,6 +1249,11 @@ void TPSleepCallback(void * refCon, io_service_t service, natural_t messageType,
 	if(_state == TPClientConnectingState) {
 		[self _abortControlRequestForHost:host];
 	}
+	else if(_transparentReconnect && _state == TPClientIdleState) {
+		/* The attempt died before the control request went out (e.g. the
+		   request could not be written to a half-dead socket). Keep trying. */
+		[self _scheduleSessionReconnect];
+	}
 }
 
 /* Single exit point for a switch that could not be negotiated: resets the state
@@ -1114,8 +1266,23 @@ void TPSleepCallback(void * refCon, io_service_t service, natural_t messageType,
 	_controlRequestRetries = 0;
 	_pendingControlHost = nil;
 	_state = TPClientIdleState;
+
+	/* A failed keep-alive attempt is retried silently; only a failed manual
+	   switch deserves the modal alert. */
+	if(_transparentReconnect) {
+		_sessionRestoring = NO;
+		if(host == nil) {
+			[self _cancelSessionReconnect];
+			[[self eventsController] cleanupGettingEvents];
+			[self stopControlWithDisconnect:NO];
+		}
+		else
+			[self _scheduleSessionReconnect];
+		return;
+	}
+
 	[self updateTriggersAndShowVisualHint:NO];
-	
+
 	if(host == nil)
 		return;
 	
@@ -1160,9 +1327,9 @@ void TPSleepCallback(void * refCon, io_service_t service, natural_t messageType,
 		case TPControlFailureMsgType:
 		{
 			TPRemoteHost * controlledHost = [[self currentConnection] connectedHost];
-			
+
 			[controlledHost setHostState:TPHostSharedState];
-			
+
 			/* A rejected request must not leave the client stuck in the
 			   connecting state: every further switch would be ignored. Reset
 			   before the alert so the watchdog cannot fire while it is up. */
@@ -1171,6 +1338,19 @@ void TPSleepCallback(void * refCon, io_service_t service, natural_t messageType,
 			_controlRequestRetries = 0;
 			_pendingControlHost = nil;
 			_state = TPClientIdleState;
+
+			/* A keep-alive attempt was refused (trust revoked, sharing turned
+			   off): the session cannot continue. End it without the modal
+			   trust dialog, which would be wrong for a background retry. */
+			if(_transparentReconnect) {
+				TPLog(@"client: reconnect to %@ refused, ending session",
+					  [controlledHost computerName] ?: [controlledHost identifier]);
+				[self _cancelSessionReconnect];
+				[[self eventsController] cleanupGettingEvents];
+				[self stopControlWithDisconnect:YES];
+				break;
+			}
+
 			[self updateTriggersAndShowVisualHint:NO];
 			
 			NSString * msgTitle = [NSString stringWithFormat:NSLocalizedString(@"Host \\U201C%@\\U201D rejected control.", @"Title for control failure"), [controlledHost computerName]];

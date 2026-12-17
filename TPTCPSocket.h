@@ -46,6 +46,10 @@ typedef NS_ENUM(NSInteger, TPSocketState) {
 	BOOL _sendThreadRunning;
 	BOOL _stopSendThread;
 	BOOL _sendFailed;
+
+	/* Why the socket died, for the persistent log (0 while healthy). */
+	int _lastSendError;
+	BOOL _closedByPeer;
 	
 	/* Data can arrive before a delegate is attached (for sockets accepted from
 	   a listening socket). Buffer it instead of dropping it. */
@@ -74,6 +78,9 @@ typedef NS_ENUM(NSInteger, TPSocketState) {
 - (BOOL)sendData:(NSData*)data;
 @property (nonatomic, readonly) TPSocketState socketState;
 - (void)close;
+
+/* Human-readable reason for the last close (peer FIN, send errno, local close). */
+@property (nonatomic, readonly, copy) NSString *closeReason;
 
 - (void)_setRunLoop:(CFRunLoopRef)runLoop;
 

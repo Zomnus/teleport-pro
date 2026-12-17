@@ -47,6 +47,12 @@ typedef unsigned short TPProtocolVersion;
 #define TPMsgPointerTokenKey @"pointer-token"
 #define TP_POINTER_CHANNEL_PORT_OFFSET 2
 
+/* Control request flagged as a transparent reconnection after the previous
+   connection dropped mid-session. The server reuses the live session instead
+   of rebuilding it, and the client skips the switch sound/bezel/transfers.
+   Old servers ignore the extra key; old clients never send it. */
+#define TPMsgControlReconnectKey @"control-reconnect"
+
 typedef NS_ENUM(uint8_t, TPPointerPacketKind) {
 	TPPointerPacketHello = 0,
 	TPPointerPacketMove = 1,

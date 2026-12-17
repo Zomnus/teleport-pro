@@ -27,6 +27,8 @@
 #import "TPPasteboardTransfer.h"
 #import "TPBackgroundImageTransfer.h"
 
+#import <CoreGraphics/CoreGraphics.h>
+
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -42,6 +44,171 @@
 
 static TPServerController * _defaultServerController = nil;
 
+/* After a display sleep/wake (or a Space/full-screen change) the WindowServer
+   can keep the hardware cursor hidden until it sees real HID input. Injected
+   CGEvents still move the pointer and deliver clicks, so the remote session
+   works but the cursor is invisible until the user performs a trackpad
+   gesture. Re-show it explicitly while a session is active (2026-12-17).
+   Returns NO when the WindowServer refuses to show it (Universal Control holds
+   a private hide-pointer assertion in that case). */
+static BOOL TPEnsureServerCursorVisible(void)
+{
+	if(CGCursorIsVisible())
+		return YES;
+	
+	/* Clear any public hide count first; a bounded number of calls is enough. */
+	for(int i = 0; i < 5 && !CGCursorIsVisible(); i++)
+		CGDisplayShowCursor(kCGDirectMainDisplay);
+	
+	/* Let the cursor follow the pointer again and force a redraw. */
+	CGAssociateMouseAndMouseCursorPosition(true);
+	
+	BOOL visible = CGCursorIsVisible();
+	if(visible)
+		TPLog(@"server: cursor was hidden while being controlled, restored");
+	
+	return visible;
+}
+
+static NSPoint TPCurrentServerCursorPoint(void)
+{
+	NSPoint point = [NSEvent mouseLocation];
+	NSArray * screens = [NSScreen screens];
+	if([screens count] > 0)
+		point.y = NSHeight([screens[0] frame]) - point.y;
+	
+	return point;
+}
+
+/* Called at the instant a switch is requested. Universal Control can keep the
+   cursor hidden with a private "hide pointer assertion"; while it is held a
+   plain CGDisplayShowCursor is ignored by the WindowServer. A real warp makes
+   the WindowServer update the cursor window, which can bring the cursor back
+   (2026-12-17). The point uses the top-left origin space of injected events. */
+static void TPRevealServerCursorAtPoint(NSPoint point)
+{
+	CGAssociateMouseAndMouseCursorPosition(true);
+	
+	for(int i = 0; i < 3; i++)
+		CGDisplayShowCursor(kCGDirectMainDisplay);
+	
+	CGWarpMouseCursorPosition(CGPointMake(point.x, point.y));
+	
+	/* Normal switches need no mention; only the UC-assertion case is noteworthy. */
+	if(!CGCursorIsVisible())
+		TPLog(@"server: cursor could not be revealed at switch");
+}
+
+#pragma mark - Software cursor overlay
+
+/* Drawn while the system cursor is hidden during a session. Universal Control
+   can hold a private "hide pointer assertion" that CGDisplayShowCursor cannot
+   clear; drawing our own cursor keeps the remote pointer visible until UC
+   releases it (2026-12-17). */
+@interface TPServerCursorOverlay : NSObject
+{
+	NSWindow * _window;
+	NSImageView * _imageView;
+	NSTimer * _followTimer;
+	NSPoint _hotSpot;
+	BOOL _visible;
+}
+
+- (void)showAtPoint:(NSPoint)point;
+- (void)moveToPoint:(NSPoint)point;
+- (void)hide;
+- (BOOL)isVisible;
+
+@end
+
+@implementation TPServerCursorOverlay
+
+- (instancetype)init
+{
+	self = [super init];
+	if(self != nil) {
+		NSCursor * cursor = [NSCursor currentSystemCursor];
+		if(cursor == nil)
+			cursor = [NSCursor arrowCursor];
+		
+		NSImage * image = [cursor image];
+		_hotSpot = [cursor hotSpot];
+		NSSize size = [image size];
+		
+		_window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0.0, 0.0, size.width, size.height)
+											 styleMask:NSBorderlessWindowMask
+											   backing:NSBackingStoreBuffered
+												 defer:NO];
+		[_window setOpaque:NO];
+		[_window setBackgroundColor:[NSColor clearColor]];
+		[_window setHasShadow:NO];
+		[_window setLevel:kCGMaximumWindowLevel];
+		[_window setIgnoresMouseEvents:YES];
+		[_window setReleasedWhenClosed:NO];
+		[_window setCollectionBehavior:NSWindowCollectionBehaviorCanJoinAllSpaces |
+									   NSWindowCollectionBehaviorStationary |
+									   NSWindowCollectionBehaviorFullScreenAuxiliary];
+		
+		_imageView = [[NSImageView alloc] initWithFrame:NSMakeRect(0.0, 0.0, size.width, size.height)];
+		[_imageView setImage:image];
+		[_imageView setImageScaling:NSImageScaleNone];
+		[_imageView setEditable:NO];
+		[_window setContentView:_imageView];
+	}
+	
+	return self;
+}
+
+- (BOOL)isVisible
+{
+	return _visible;
+}
+
+- (void)showAtPoint:(NSPoint)point
+{
+	[self moveToPoint:point];
+	
+	if(_visible)
+		return;
+	
+	[_window orderFrontRegardless];
+	_visible = YES;
+	
+	_followTimer = [NSTimer timerWithTimeInterval:1.0 / 60.0
+										   target:self
+										 selector:@selector(_followTimerFired:)
+										 userInfo:nil
+										  repeats:YES];
+	[[NSRunLoop mainRunLoop] addTimer:_followTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)moveToPoint:(NSPoint)point
+{
+	NSSize size = [[_imageView image] size];
+	NSPoint origin = NSMakePoint(point.x - _hotSpot.x, point.y - (size.height - _hotSpot.y));
+	[_window setFrameOrigin:origin];
+}
+
+- (void)hide
+{
+	[_followTimer invalidate];
+	_followTimer = nil;
+	
+	if(_visible) {
+		[_window orderOut:nil];
+		_visible = NO;
+	}
+}
+
+- (void)_followTimerFired:(NSTimer*)timer
+{
+	/* The real cursor keeps following the injected events but stays hidden;
+	   NSEvent's location gives its exact position in screen coordinates. */
+	[self moveToPoint:[NSEvent mouseLocation]];
+}
+
+@end
+
 @interface TPServerController (PointerChannel)
 
 - (void)_startPointerListenerIfNeeded;
@@ -53,6 +220,23 @@ static TPServerController * _defaultServerController = nil;
 - (void)_setPointerToken:(uint64_t)token;
 - (uint32_t)_currentPointerPeerAddress;
 
+@end
+
+@interface TPServerController (CursorVisibility)
+
+- (void)_startCursorVisibilityTimer;
+- (void)_stopCursorVisibilityTimer;
+- (void)_cursorVisibilityTimerFired:(NSTimer*)timer;
+- (void)_updateCursorOverlayForVisibility;
+- (void)_showCursorOverlay;
+- (void)_hideCursorOverlay;
+
+@end
+
+@interface TPServerController ()
+{
+	TPServerCursorOverlay * _softwareCursorOverlay;
+}
 @end
 
 @implementation TPServerController
@@ -81,6 +265,9 @@ static TPServerController * _defaultServerController = nil;
 
 - (void)dealloc
 {
+	[self _stopCursorVisibilityTimer];
+	[self _hideCursorOverlay];
+	
 	if(_state == TPServerSharedState)
 		[self stopSharing];
 	else if(_state == TPServerControlledState)
@@ -221,7 +408,33 @@ static TPServerController * _defaultServerController = nil;
 	   the previous hot border and event source). */
 	if(connectionIsCurrent && _state == TPServerControlledState) {
 		[connection sendMessage:[self _pointerControlSuccessMessage]];
+		
+		/* The session stayed alive across a Universal Control round trip; UC may
+		   have hidden the cursor in the meantime. This is the "next teleport
+		   switch" that shows up as a missing pointer, so re-assert it here.
+		   Warp to the current point: the return border is already armed, and
+		   landing inside its strip would immediately hand control back. */
+		TPRevealServerCursorAtPoint(TPCurrentServerCursorPoint());
+		[self _updateCursorOverlayForVisibility];
+		
 		DebugLog(@"Ignoring duplicate control request");
+		return;
+	}
+
+	/* Transparent reconnect: the same host resumes a session that is still
+	   alive on this side (its connection dropped mid-session, typically a
+	   Wi-Fi stall). Swap the connection but keep the return border, the event
+	   source and the cursor state untouched. */
+	if(_state == TPServerControlledState &&
+	   [infoDict[TPMsgControlReconnectKey] boolValue] &&
+	   [host isEqual:[[self currentConnection] connectedHost]]) {
+		[self _beginPointerSession];
+		[connection sendMessage:[self _pointerControlSuccessMessage]];
+		if(!connectionIsCurrent)
+			[self setCurrentConnection:connection];
+		[self updateEventsController];
+		TPLog(@"server: session resumed by %@ after connection drop",
+			  [host computerName] ?: [host identifier]);
 		return;
 	}
 	
@@ -313,6 +526,20 @@ static TPServerController * _defaultServerController = nil;
 	   tweak; doing it twice made the first mouse events wait on IOPM calls. */
 	[[TPLocalHost localHost] wakeUpScreen];
 	
+	/* Coming out of display sleep the hardware cursor stays hidden until real
+	   HID input; injected events alone never bring it back (2026-12-17). */
+	TPEnsureServerCursorVisible();
+	
+	/* A previous Universal Control hand-off may also have left the cursor
+	   hidden; re-assert it the instant this switch is negotiated. */
+	if(shouldWarp)
+		TPRevealServerCursorAtPoint(mousePosition);
+	else
+		TPRevealServerCursorAtPoint(TPCurrentServerCursorPoint());
+	
+	[self _updateCursorOverlayForVisibility];
+	[self _startCursorVisibilityTimer];
+	
 //	[eventsPlayer releaseAllKeys];
 	
 	DebugLog(@"hotBorderRect=%@", NSStringFromRect([_clientHotBorder hotRect]));
@@ -345,6 +572,9 @@ static TPServerController * _defaultServerController = nil;
 #endif
 
 	TPLog(@"server: control stopped (disconnect=%d)", disconnect);
+	
+	[self _stopCursorVisibilityTimer];
+	[self _hideCursorOverlay];
 
 	[super stopControlWithDisconnect:disconnect];
 	
@@ -395,6 +625,80 @@ static TPServerController * _defaultServerController = nil;
 	[self setupHotBorder:_clientHotBorder forHost:host];
 	[_clientHotBorder setDelegate:self];
 	[_clientHotBorder delayedActivate];
+}
+
+- (void)restoreCursorAfterWake
+{
+	if(_state != TPServerControlledState)
+		return;
+	
+	TPEnsureServerCursorVisible();
+	[self _updateCursorOverlayForVisibility];
+}
+
+- (void)_startCursorVisibilityTimer
+{
+	if(_cursorVisibilityTimer != nil)
+		return;
+	
+	/* Fast enough to put the software cursor on screen right after a switch,
+	   before Universal Control's hidden state becomes visible to the user. */
+	_cursorVisibilityTimer = [NSTimer timerWithTimeInterval:0.25
+													 target:self
+												   selector:@selector(_cursorVisibilityTimerFired:)
+												   userInfo:nil
+													repeats:YES];
+	[[NSRunLoop mainRunLoop] addTimer:_cursorVisibilityTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)_stopCursorVisibilityTimer
+{
+	[_cursorVisibilityTimer invalidate];
+	_cursorVisibilityTimer = nil;
+}
+
+- (void)_cursorVisibilityTimerFired:(NSTimer*)timer
+{
+	if(_state != TPServerControlledState) {
+		[self _stopCursorVisibilityTimer];
+		[self _hideCursorOverlay];
+		return;
+	}
+	
+	/* Full-screen apps, Space changes and Universal Control's private hide
+	   assertion can all take the cursor away mid-session. Try the public Show
+	   first; if the WindowServer refuses, draw our own cursor instead. */
+	(void)TPEnsureServerCursorVisible();
+	[self _updateCursorOverlayForVisibility];
+}
+
+- (void)_updateCursorOverlayForVisibility
+{
+	if(_state != TPServerControlledState || CGCursorIsVisible()) {
+		[self _hideCursorOverlay];
+		return;
+	}
+	
+	[self _showCursorOverlay];
+}
+
+- (void)_showCursorOverlay
+{
+	if(_softwareCursorOverlay == nil)
+		_softwareCursorOverlay = [[TPServerCursorOverlay alloc] init];
+	
+	if(![_softwareCursorOverlay isVisible])
+		TPLog(@"server: system cursor hidden, showing software cursor");
+	
+	[_softwareCursorOverlay showAtPoint:[NSEvent mouseLocation]];
+}
+
+- (void)_hideCursorOverlay
+{
+	if(_softwareCursorOverlay != nil && [_softwareCursorOverlay isVisible]) {
+		[_softwareCursorOverlay hide];
+		TPLog(@"server: software cursor hidden");
+	}
 }
 
 

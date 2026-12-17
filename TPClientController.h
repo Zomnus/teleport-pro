@@ -40,6 +40,15 @@ typedef NS_ENUM(NSInteger, TPClientState) {
 	
 	/* Controller whose tap buffers movement while the switch is negotiated. */
 	TPEventsController * _bufferingEventsController;
+
+	/* Session keep-alive: when the connection drops mid-session (typically a
+	   Wi-Fi stall while Universal Control timeshares the radio), re-establish
+	   it in the background instead of abandoning the session. */
+	NSTimer * _sessionReconnectTimer;
+	NSInteger _sessionReconnectAttempts;
+	TPRemoteHost * _sessionReconnectHost;
+	BOOL _transparentReconnect;
+	BOOL _sessionRestoring;
 	
 	/* Optional UDP pointer channel (see the server side for the token). */
 	int _pointerSocket;
@@ -65,6 +74,11 @@ typedef NS_ENUM(NSInteger, TPClientState) {
 
 - (void)requestedStopControlWithInfoDict:(NSDictionary*)infoDict;
 - (void)stopControlWithDisconnect:(BOOL)disconnect;
+
+/* Starts a transparent reconnection of a session whose connection dropped.
+   Returns NO when the caller should fall back to a plain stop. */
+- (BOOL)beginSessionReconnectToHost:(TPRemoteHost*)host;
+
 @property (nonatomic, getter=isControlling, readonly) BOOL controlling;
 
 @end

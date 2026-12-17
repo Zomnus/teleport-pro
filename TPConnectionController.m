@@ -307,8 +307,8 @@ static NSSound * _switchSound = nil;
 		DebugLog(@"ignoring disconnect of stale connection %@", connection);
 		return;
 	}
-	
-	DebugLog(@"connection broken - disconnecting");
+
+	TPLog(@"connection closed (%@)", [[connection socket] closeReason]);
 	[self stopControl];
 }
 

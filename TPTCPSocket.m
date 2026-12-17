@@ -15,8 +15,14 @@
 #include <sys/socket.h>
 #include <netinet/ip.h>
 #include <netinet/tcp.h>
+#include <errno.h>
+#include <string.h>
 
-#define SEND_TIMEOUT 2.0
+/* A single blocking send may wait this long before the writer gives up on the
+   socket. Universal Control timeshares the Wi-Fi radio with AWDL, which can
+   stall the infrastructure link for a few seconds; a short timeout turned
+   every stall into a dropped session. */
+#define SEND_TIMEOUT 5.0
 
 /* Bounded write queue: keeps the event tap / main thread from ever blocking on
    the network. Values are deliberately generous so that control messages are
@@ -583,40 +589,46 @@ static void _cfsocketCallback(CFSocketRef inCFSocketRef, CFSocketCallBackType in
 	CFSocketNativeHandle sock = CFSocketGetNative(_cfSocket);
 	const uint8_t * dataptr = [data bytes];
 	SInt32 datalen = (SInt32)[data length];
-	int stalledAttempts = 3;
 	BOOL success = YES;
-	
+	int failureReason = 0;
+
 	while(datalen > 0) {
 		ssize_t sent = send(sock, dataptr, datalen, 0);
-		
+
 		if(sent > 0) {
 			dataptr += sent;
 			datalen -= (SInt32)sent;
 			continue;
 		}
-		
+
 		if(sent < 0 && errno == EINTR)
 			continue;
-		
-		if(sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-			if(--stalledAttempts <= 0) {
-				success = NO;
-				break;
-			}
-			usleep(1000);
-			continue;
-		}
-		
+
+		/* SO_SNDTIMEO already gave the link SEND_TIMEOUT seconds to drain.
+		   A further EAGAIN means the stall outlasted it; retrying in a tight
+		   loop only delays the reconnect. */
+		failureReason = (sent < 0) ? errno : EPIPE;
 		success = NO;
 		break;
 	}
-	
+
 	[_lock unlock];
-	
-	if(!success)
-		DebugLog(@"Unable to send data: %@", self);
-	
+
+	if(!success) {
+		_lastSendError = failureReason;
+		DebugLog(@"Unable to send data: %@ (%s)", self, strerror(failureReason));
+	}
+
 	return success;
+}
+
+- (NSString*)closeReason
+{
+	if(_closedByPeer)
+		return @"peer closed connection";
+	if(_lastSendError != 0)
+		return [NSString stringWithFormat:@"send failed: %s", strerror(_lastSendError)];
+	return @"closed locally";
 }
 
 - (TPSocketState)socketState
@@ -714,7 +726,8 @@ static void _cfsocketCallback(CFSocketRef inCFSocketRef, CFSocketCallBackType in
 {
 	if(_socketState == TPSocketDisconnectedState)
 		return;
-	
+
+	_closedByPeer = YES;
 	[self _close:YES];
 
 	// keep a strong reference to prevent delegate(i.e. connection) from dealloc immediately.

@@ -28,6 +28,10 @@ typedef NS_ENUM(NSInteger, TPServerState) {
 	   after a sleep/wake cycle (see rearmReturnBorderAfterWake). */
 	NSRect _clientHotBorderPlacement;
 	NSRect _clientHotBorderScreenFrame;
+
+	/* While controlled, re-show the hardware cursor when a display wake or a
+	   Space/full-screen change hides it (injected events do not bring it back). */
+	NSTimer * _cursorVisibilityTimer;
 	
 	/* Optional UDP pointer channel. The listener socket lives as long as the
 	   app is sharing; a session only becomes reachable once a random token has
@@ -56,6 +60,10 @@ typedef NS_ENUM(NSInteger, TPServerState) {
    can silently stop firing across a sleep/wake or lock cycle, which left the
    cursor stranded on this Mac until the app was restarted (2026-11-19). */
 - (void)rearmReturnBorderAfterWake;
+
+/* Brings the hardware cursor back after a display wake while being controlled.
+   Injected events move and click but do not clear the post-wake hidden state. */
+- (void)restoreCursorAfterWake;
 
 - (void)setSwitchOptions:(NSDictionary*)switchOptions;
 
