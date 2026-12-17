@@ -1,7 +1,7 @@
 # teleport-pro
 ## A Virtual KVM for macOS
 
-[![Release](https://img.shields.io/badge/release-v1.4.13-blue)](https://github.com/Zomnus/teleport-pro/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.4.14-blue)](https://github.com/Zomnus/teleport-pro/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%2012%2B-lightgrey)](#installation)
 
 Use one keyboard and pointing device to control multiple Macs.
@@ -11,9 +11,9 @@ Use one keyboard and pointing device to control multiple Macs.
 
 ---
 
-## 本次优化说明（v1.4 → v1.4.13）
+## 本次优化说明（v1.4 → v1.4.14）
 
-本仓库 fork 自 [johndbritton/teleport](https://github.com/johndbritton/teleport)（原始作者 [abyssoft](https://github.com/abyssoft)）。上游已停止维护，本项目独立维护、不再与上游同步，仅保留来源记录。针对两台 Mac 之间切换键鼠时的「顺滑度」完成了一轮性能优化与稳定性修复，当前版本为 **v1.4.13**。
+本仓库 fork 自 [johndbritton/teleport](https://github.com/johndbritton/teleport)（原始作者 [abyssoft](https://github.com/abyssoft)）。上游已停止维护，本项目独立维护、不再与上游同步，仅保留来源记录。针对两台 Mac 之间切换键鼠时的「顺滑度」完成了一轮性能优化与稳定性修复，当前版本为 **v1.4.14**。
 
 完整的技术分析、延迟拆解、风险与实施记录见：
 
@@ -150,10 +150,21 @@ Use one keyboard and pointing device to control multiple Macs.
 - 构建：`MACOSX_DEPLOYMENT_TARGET` 提升到 12.0（Xcode 27 支持的最低版本，与 README 声明一致）；Hardened Runtime 下为 ad-hoc 内嵌的 Sparkle 增加 `com.apple.security.cs.disable-library-validation`，否则启动时 dyld 会以 Team ID 不匹配拒绝加载。
 - 协议兼容：重连请求仅追加一个可选键，旧服务端会忽略；`PROTOCOL_VERSION` 仍为 21。
 
+#### v1.4.14 功能：与通用控制共存（Takeover 静默 / 激活）
+
+- 背景：通用控制与 Teleport 默认都会在屏幕边缘触发切换，同一条边会互相抢占。实测表明基于「停留时长 + 光标可见性」的自动仲裁不可行——UC 的指针归属由 WindowServer 私有断言管理，对外不可及时观测。
+- 新增全局 Takeover 状态，设置页顶部与菜单栏图标菜单均可切换：
+  - **Silent（默认）**：不创建 Teleport 前向热区，屏幕边缘完全交给通用控制；
+  - **Active**：启用 Teleport 边缘切换。
+  - 两端都 Silent 时所有边缘归 UC；任一端设为 Active，即可从该端发起接管（对端无需配置）。切换实时生效，无需重启。
+- 锁屏保持共享：屏幕锁定时服务端不再停止监听与 Bonjour 广播，另一端可以将锁屏 Mac 唤醒显示，并在锁屏界面进行鼠标控制（锁屏键盘受 macOS Secure Input 限制）；快速用户切换仍会停止共享。
+- 设置页顶部的 “Synchronize pasteboard” 勾选项与菜单栏同名项已移除，为 Takeover 控制让位；剪贴板同步逻辑保留（默认开启）。
+- 协议未变，`PROTOCOL_VERSION` 仍为 21。
+
 ### 兼容性提示
 
 - `PROTOCOL_VERSION = 21`：两台 Mac 必须同时升级到 v1.4.x，否则会提示协议版本不匹配（预期行为，避免新旧混用导致事件格式错乱）。
-- v1.4.4 ~ v1.4.13 均未改动协议，与 v1.4.2 / v1.4.3 可互通。
+- v1.4.4 ~ v1.4.14 均未改动协议，与 v1.4.2 / v1.4.3 可互通。
 - UDP 指针通道是可选项：两端都升级时自动启用，任一条件不满足（旧版本、防火墙、端口占用）都会自动回落到纯 TCP，不需要手动配置。
 - 首次运行仍需在「系统设置 → 隐私与安全性 → 辅助功能」中授权。
 

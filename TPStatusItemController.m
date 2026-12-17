@@ -23,6 +23,12 @@ static TPStatusItemController * _defaultController = nil;
 
 @end
 
+@interface TPStatusItemController () <NSMenuDelegate>
+{
+	NSMenu * _takeoverMenu;
+}
+@end
+
 @implementation TPStatusItemController
 
 + (TPStatusItemController*)defaultController
@@ -63,11 +69,20 @@ static TPStatusItemController * _defaultController = nil;
 		[sharedMenuItem bind:@"state" toObject:[TPPreferencesManager sharedPreferencesManager] withKeyPath:ALLOW_CONTROL options:nil];
 		[menu addItem:sharedMenuItem];
 		
-		NSMenuItem * syncPasteboardMenuItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Synchronize pasteboard", nil) action:@selector(switchMenuItem:) keyEquivalent:@""];
-		[syncPasteboardMenuItem setTarget:self];
-		[syncPasteboardMenuItem setRepresentedObject:SHARE_PASTEBOARD];
-		[syncPasteboardMenuItem bind:@"state" toObject:[TPPreferencesManager sharedPreferencesManager] withKeyPath:SHARE_PASTEBOARD options:nil];
-		[menu addItem:syncPasteboardMenuItem];
+		NSMenuItem * takeoverMenuItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Takeover", nil) action:nil keyEquivalent:@""];
+		_takeoverMenu = [[NSMenu alloc] initWithTitle:NSLocalizedString(@"Takeover", nil)];
+		[_takeoverMenu setDelegate:self];
+		
+		NSArray * takeoverTitles = @[NSLocalizedString(@"Silent", nil), NSLocalizedString(@"Active", nil)];
+		for(NSUInteger i = 0; i < [takeoverTitles count]; i++) {
+			NSMenuItem * takeoverItem = [[NSMenuItem alloc] initWithTitle:takeoverTitles[i] action:@selector(setTakeoverMode:) keyEquivalent:@""];
+			[takeoverItem setTarget:self];
+			[takeoverItem setTag:(NSInteger)i];
+			[_takeoverMenu addItem:takeoverItem];
+		}
+		
+		[takeoverMenuItem setSubmenu:_takeoverMenu];
+		[menu addItem:takeoverMenuItem];
 		
 		NSMenuItem * dragDropFilesMenuItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Drag & Drop files", nil) action:@selector(switchMenuItem:) keyEquivalent:@""];
 		[dragDropFilesMenuItem setTarget:self];
@@ -108,6 +123,7 @@ static TPStatusItemController * _defaultController = nil;
 	else if(!showStatusItem && _statusItem != nil) {
 		[[NSStatusBar systemStatusBar] removeStatusItem:_statusItem];
 		_statusItem = nil;
+		_takeoverMenu = nil;
 	}
 }
 
@@ -159,6 +175,23 @@ static TPStatusItemController * _defaultController = nil;
 - (void)openTeleportPanel
 {
 	[[TPPreferencePane preferencePane] showWindow:nil];
+}
+
+#pragma mark - Takeover
+
+- (void)setTakeoverMode:(NSMenuItem*)sender
+{
+	[[TPPreferencesManager sharedPreferencesManager] setValue:@((int)[sender tag]) forKey:UC_TAKEOVER_MODE];
+}
+
+- (void)menuNeedsUpdate:(NSMenu*)menu
+{
+	if(menu != _takeoverMenu)
+		return;
+	
+	int mode = [[TPPreferencesManager sharedPreferencesManager] intForPref:UC_TAKEOVER_MODE];
+	for(NSMenuItem * item in [menu itemArray])
+		[item setState:(((int)[item tag] == mode) ? NSControlStateValueOn : NSControlStateValueOff)];
 }
 
 @end

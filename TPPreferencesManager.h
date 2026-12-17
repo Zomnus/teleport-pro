@@ -41,6 +41,7 @@
 #define TIGER_BEHAVIOR @"tigerBehavior"
 #define ADD_TO_LOGIN_ITEMS @"addToLoginItems"
 #define DISCONNECT_ON_NETWORK_CONFIG_CHANGE @"disconnectOnNetworkConfigChange"
+#define UC_TAKEOVER_MODE @"ucTakeoverMode"
 #define WRAP_ON_STOP_CONTROL @"wrapOnStopControl"
 #define PLAY_SWITCH_SOUND @"playSwitchSound"
 #define ENABLE_DEBUG_LOG @"enableLogging"

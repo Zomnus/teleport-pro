@@ -162,6 +162,7 @@ static TPPreferencesManager * _sharedPreferencesManager = nil;
 												   TIGER_BEHAVIOR: @NO,
 												   ADD_TO_LOGIN_ITEMS: @YES,
 												   DISCONNECT_ON_NETWORK_CONFIG_CHANGE: @YES,
+												   UC_TAKEOVER_MODE: @0,
 												   WRAP_ON_STOP_CONTROL: @YES,
 												   PLAY_SWITCH_SOUND: @NO,
                                                    ENABLE_DEBUG_LOG: @NO,

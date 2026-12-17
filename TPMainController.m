@@ -313,8 +313,15 @@ void TPLogWrite(NSString *format, ...)
 	else
 		[serverController setCurrentConnection:nil];
 
-	if([serverController allowControl])
-		[serverController stopSharing];
+	if([serverController allowControl]) {
+		/* Keep serving while the screen is merely locked: the other Mac must
+		   still be able to take over and control this Mac at the lock screen.
+		   Only a real session switch (fast user switching) stops sharing. */
+		if([TPScreenLockWatcher isLocked])
+			TPLog(@"server: keeping sharing alive while the screen is locked");
+		else
+			[serverController stopSharing];
+	}
 }
 
 - (void)sessionDidBecomeActive:(NSNotification*)notification
@@ -504,6 +511,11 @@ void TPLogWrite(NSString *format, ...)
 	}
 	else if([[notification object] isEqualToString:SHARED_SCREEN_INDEX]) {
 		[[TPLocalHost localHost] notifyChange];
+	}
+	else if([[notification object] isEqualToString:UC_TAKEOVER_MODE]) {
+		/* Rebuild the triggers immediately: edges are armed when takeover is
+		   set to Active and removed when it is set back to Silent. */
+		[[TPClientController defaultController] updateTriggersAndShowVisualHint:NO];
 	}
 }
 

@@ -139,17 +139,21 @@ static TPClientController * _defaultClientController = nil;
 	BOOL canControl = [(TPMainController*)[NSApp delegate] canControlHostWithIdentifier:[host identifier]];
 	BOOL canWakeOnLAN = [host isInState:TPHostPeeredOfflineState] && [host hasValidMACAddress] && [[TPPreferencesManager sharedPreferencesManager] boolForPref:WAKE_ON_LAN];
 	BOOL shouldEnableTriggers = canControl && (([host isInState:TPHostPeeredOnlineState | TPHostControlledState]) || canWakeOnLAN);
+	
+	/* Universal Control owns the edges while takeover is silent; setting this
+	   Mac to Active enables Teleport's edge switching again. */
+	BOOL edgesEnabled = shouldEnableTriggers && ([[TPPreferencesManager sharedPreferencesManager] intForPref:UC_TAKEOVER_MODE] == 1);
 	BOOL shouldActivateHotBorder = ![host isInState:TPHostControlledState];
 	NSString * identifier = [host identifier];
 	
 	TPHotBorder * hotBorder = _hotBorders[identifier];
 	PTHotKey * hotKey = _hotKeys[identifier];
 	
-	DebugLog(@"updating hot border %@ for host %@: show: %d activate: %d", hotBorder, host, shouldEnableTriggers, shouldActivateHotBorder);
+	DebugLog(@"updating hot border %@ for host %@: show: %d activate: %d", hotBorder, host, edgesEnabled, shouldActivateHotBorder);
 	
 	// Hot border
 	if(hotBorder != nil) {
-		if(shouldEnableTriggers) {
+		if(edgesEnabled) {
 			[hotBorder updateWithRepresentingRect:[host adjustedHostRect] inRect:[[host localScreen] frame]];
 			
 			if(shouldActivateHotBorder && [hotBorder state] == TPHotBorderInactiveState) {
@@ -167,7 +171,7 @@ static TPClientController * _defaultClientController = nil;
 			[_hotBorders removeObjectForKey:identifier];
 		}
 	}
-	else if(shouldEnableTriggers) {
+	else if(edgesEnabled) {
 		hotBorder = [TPHotBorder hotBorderRepresentingRect:[host adjustedHostRect] inRect:[[host localScreen] frame]];
 		[hotBorder setDelegate:self];
 		[hotBorder setIdentifier:identifier];
@@ -181,7 +185,7 @@ static TPClientController * _defaultClientController = nil;
 		DebugLog(@"add hot border %@ with id %@", hotBorder, identifier);
 	}
 	
-	if(showVisualHint && shouldEnableTriggers && shouldActivateHotBorder && [host isInState:TPHostPeeredOnlineState] && [host previousHostState] != TPHostControlledState) {
+	if(showVisualHint && edgesEnabled && shouldActivateHotBorder && [host isInState:TPHostPeeredOnlineState] && [host previousHostState] != TPHostControlledState) {
 		[[TPHostAnimationController controller] showAppearanceAnimationForHost:host];
 	}
 	

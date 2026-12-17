@@ -304,17 +304,23 @@
                             <binding destination="297" name="value" keyPath="selection.prefs.allowControl" id="320"/>
                         </connections>
                     </button>
-                    <button fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="JKL-Yu-Ajf">
-                        <rect key="frame" x="149" y="564" width="172" height="18"/>
+                    <popUpButton verticalHuggingPriority="750" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="ucT-m1-p01" toolTip="Active: Teleport takes over the screen edge. Silent: the edge is left to Universal Control. Both Macs silent hands every edge to Universal Control.">
+                        <rect key="frame" x="149" y="562" width="172" height="22"/>
                         <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMinY="YES"/>
-                        <buttonCell key="cell" type="check" title="Synchronize pasteboard" bezelStyle="regularSquare" imagePosition="left" alignment="left" inset="2" id="oMa-Yn-jsJ">
-                            <behavior key="behavior" changeContents="YES" doesNotDimImage="YES" lightByContents="YES"/>
-                            <font key="font" metaFont="system"/>
-                        </buttonCell>
+                        <popUpButtonCell key="cell" type="roundRect" title="Takeover: Silent" bezelStyle="roundedRect" alignment="left" controlSize="small" lineBreakMode="truncatingTail" state="on" borderStyle="borderAndBezel" tag="0" inset="2" preferredEdge="maxY" selectedItem="ucT-m1-p04" id="ucT-m1-p02">
+                            <behavior key="behavior" pushIn="YES" lightByBackground="YES" lightByGray="YES"/>
+                            <font key="font" metaFont="smallSystem"/>
+                            <menu key="menu" title="OtherViews" id="ucT-m1-p03">
+                                <items>
+                                    <menuItem title="Takeover: Silent" state="on" tag="0" id="ucT-m1-p04"/>
+                                    <menuItem title="Takeover: Active" tag="1" id="ucT-m1-p05"/>
+                                </items>
+                            </menu>
+                        </popUpButtonCell>
                         <connections>
-                            <binding destination="297" name="value" keyPath="selection.prefs.sharePasteboard" id="vtb-CL-wad"/>
+                            <binding destination="297" name="selectedTag" keyPath="selection.prefs.ucTakeoverMode" id="ucT-m1-p06"/>
                         </connections>
-                    </button>
+                    </popUpButton>
                     <button toolTip="About teleport…" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="172">
                         <rect key="frame" x="752" y="557" width="32" height="32"/>
                         <autoresizingMask key="autoresizingMask" flexibleMinX="YES" flexibleMinY="YES"/>
@@ -446,7 +452,6 @@ Special thanks to Manu02, Julien and Paul.</string>
         <objectController id="297" userLabel="PrefPaneController">
             <declaredKeys>
                 <string>prefs.allowControl</string>
-                <string>prefs.sharePasteboard</string>
                 <string>prefs.requireKey</string>
                 <string>prefs.delayedSwitch</string>
                 <string>prefs.showStatusItem</string>
@@ -469,6 +474,7 @@ Special thanks to Manu02, Julien and Paul.</string>
                 <string>prefs.switchWithDoubleTap</string>
                 <string>prefs.playSwitchSound</string>
                 <string>prefs.disconnectOnNetworkConfigChange</string>
+                <string>prefs.ucTakeoverMode</string>
                 <string>prefs.enableLogging</string>
             </declaredKeys>
             <connections>
