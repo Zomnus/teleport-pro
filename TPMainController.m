@@ -33,6 +33,7 @@
 #import <Sparkle/Sparkle.h>
 
 #import "TPNetworkConnection.h"
+#import "TPConnectionsManager.h"
 #import "TPTestsController.h"
 #import "TPEventsController.h"
 #import "TPEventTapsController.h"
@@ -96,12 +97,221 @@ void TPLogWrite(NSString *format, ...)
 	NSLog(@"teleport: %@", message);
 }
 
+#pragma mark -
+#pragma mark Peer status sync
+
+#define STATUS_SYNC_CONNECT_TIMEOUT 6.0
+
+/* Lock/sleep/wake notifications used to ride on the idle control connection
+   that DISCONNECT_WHEN_STOP_CONTROL keeps after leaving a Mac. With Takeover
+   set to Silent the screen edge is never crossed, so that connection does not
+   exist and the configured sync silently stopped working. Keep one idle
+   control-shaped connection per paired online host and send the status
+   messages over it, creating it on demand. */
+@interface TPStatusSyncLink : NSObject
+{
+	TPRemoteHost * _host;
+	TPNetworkConnection * _connection;
+	NSMutableArray * _pendingTypes;
+	NSTimer * _connectTimer;
+	BOOL _connecting;
+}
+
+- (instancetype)initWithHost:(TPRemoteHost*)host NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+
+- (void)sendMessageType:(TPMsgType)type;
+- (void)reset;
+
++ (void)sendMessageType:(TPMsgType)type toPeeredHosts:(NSArray*)hosts;
++ (void)resetAllLinks;
+
+@end
+
+static NSMutableDictionary * _statusSyncLinks = nil;
+
+@implementation TPStatusSyncLink
+
++ (TPStatusSyncLink*)_linkForHost:(TPRemoteHost*)host
+{
+	if(host == nil || [host identifier] == nil)
+		return nil;
+	
+	if(_statusSyncLinks == nil)
+		_statusSyncLinks = [[NSMutableDictionary alloc] init];
+	
+	TPStatusSyncLink * link = _statusSyncLinks[[host identifier]];
+	if(link == nil) {
+		link = [[TPStatusSyncLink alloc] initWithHost:host];
+		_statusSyncLinks[[host identifier]] = link;
+	}
+	return link;
+}
+
++ (void)sendMessageType:(TPMsgType)type toPeeredHosts:(NSArray*)hosts
+{
+	for(TPRemoteHost * host in hosts)
+		[[self _linkForHost:host] sendMessageType:type];
+}
+
++ (void)resetAllLinks
+{
+	/* Keep the link objects themselves alive: TPConnectionsManager holds the
+	   delegate unretained, so a link with a connection still in flight must
+	   survive a reset instead of being released by the registry. */
+	for(TPStatusSyncLink * link in [_statusSyncLinks allValues])
+		[link reset];
+}
+
+- (instancetype)initWithHost:(TPRemoteHost*)host
+{
+	self = [super init];
+	if(self != nil)
+		_host = host;
+	return self;
+}
+
+- (void)dealloc
+{
+	[self _cancelConnectTimer];
+}
+
+- (void)_cancelConnectTimer
+{
+	[_connectTimer invalidate];
+	_connectTimer = nil;
+}
+
+- (void)_connectDidTimeOut:(NSTimer*)timer
+{
+	_connectTimer = nil;
+	if(!_connecting)
+		return;
+	
+	/* TPConnectionsManager merges attempts to the same host; if another
+	   attempt swallowed this one the callback never arrives. Drop it instead
+	   of wedging every later status change behind a connection that will
+	   never be reported. */
+	_connecting = NO;
+	if([_pendingTypes count] > 0) {
+		[_pendingTypes removeAllObjects];
+		TPLog(@"status sync: connection to %@ timed out", [_host computerName] ?: [_host identifier]);
+	}
+}
+
+- (void)sendMessageType:(TPMsgType)type
+{
+	if(_pendingTypes == nil)
+		_pendingTypes = [[NSMutableArray alloc] init];
+	[_pendingTypes addObject:@(type)];
+	
+	if(_connection != nil) {
+		[self _flushPendingMessages];
+		return;
+	}
+	
+	if(_connecting)
+		return;
+	
+	_connecting = YES;
+	if(![[TPConnectionsManager manager] connectToHost:_host withDelegate:self infoDict:nil]) {
+		_connecting = NO;
+		[_pendingTypes removeAllObjects];
+		TPLog(@"status sync: could not start a connection to %@", [_host computerName] ?: [_host identifier]);
+		return;
+	}
+	
+	[self _cancelConnectTimer];
+	_connectTimer = [NSTimer timerWithTimeInterval:STATUS_SYNC_CONNECT_TIMEOUT
+											target:self
+										  selector:@selector(_connectDidTimeOut:)
+										  userInfo:nil
+										   repeats:NO];
+	[[NSRunLoop mainRunLoop] addTimer:_connectTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)_flushPendingMessages
+{
+	while([_pendingTypes count] > 0) {
+		TPMsgType type = (TPMsgType)[[_pendingTypes firstObject] integerValue];
+		[_pendingTypes removeObjectAtIndex:0];
+		
+		if(![_connection sendMessage:[TPMessage messageWithType:type]]) {
+			[_pendingTypes removeAllObjects];
+			[self reset];
+			return;
+		}
+		
+		TPLog(@"status sync: sent %ld to %@", (long)type, [_host computerName] ?: [_host identifier]);
+	}
+}
+
+- (void)reset
+{
+	[self _cancelConnectTimer];
+	_connecting = NO;
+	[_pendingTypes removeAllObjects];
+	
+	TPNetworkConnection * connection = _connection;
+	_connection = nil;
+	if(connection != nil) {
+		[connection setDelegate:nil];
+		[connection disconnect];
+	}
+}
+
+#pragma mark Connection delegate
+
+- (void)connectionToServerSucceeded:(TPNetworkConnection*)networkConnection infoDict:(NSDictionary*)infoDict
+{
+	[self _cancelConnectTimer];
+	BOOL expected = _connecting;
+	_connecting = NO;
+	
+	if(networkConnection == nil)
+		return;
+	
+	/* Late success of an attempt that was already abandoned (reset or timed
+	   out): nothing is queued for it, close it again. */
+	if(!expected && [_pendingTypes count] == 0) {
+		[networkConnection disconnect];
+		return;
+	}
+	
+	_connection = networkConnection;
+	[networkConnection setDelegate:self];
+	[self _flushPendingMessages];
+}
+
+- (void)connectionToServerFailed:(TPRemoteHost*)host infoDict:(NSDictionary*)infoDict
+{
+	[self _cancelConnectTimer];
+	_connecting = NO;
+	
+	if([_pendingTypes count] > 0) {
+		[_pendingTypes removeAllObjects];
+		TPLog(@"status sync: connection to %@ failed", [_host computerName] ?: [_host identifier]);
+	}
+}
+
+- (void)connectionDisconnected:(TPNetworkConnection*)connection
+{
+	if(connection != _connection)
+		return;
+	
+	_connection = nil;
+	TPLog(@"status sync: connection to %@ closed", [_host computerName] ?: [_host identifier]);
+}
+
+@end
+
 @interface TPMainController (Internal)
 
 - (void)_checkAccessibility;
 - (void)_checkEncryption;
 - (void)_scheduleWakeRecovery:(BOOL)full;
 - (void)_recoverAfterWake;
+- (void)_syncStatusMessageType:(TPMsgType)type;
 
 @end
 
@@ -268,13 +478,15 @@ void TPLogWrite(NSString *format, ...)
 - (void)screenDidLock:(NSNotification*)notification
 {
 	TPLog(@"screen locked");
-	TPClientController * clientController = [TPClientController defaultController];
-	if([clientController isControlling])
-		[clientController stopControl];
-	if ([clientController currentConnection] != nil && [[TPPreferencesManager sharedPreferencesManager] boolForPref:SYNC_LOCK_STATUS]) {
+	
+	/* Stop for real: stopControl() starts a transparent reconnect for
+	   mid-session socket drops, which must not keep a locked Mac controlling
+	   (or re-taking control of) the other one. */
+	[[TPClientController defaultController] stopControlWithDisconnect:YES];
+	
+	if([[TPPreferencesManager sharedPreferencesManager] boolForPref:SYNC_LOCK_STATUS]) {
 		DebugLog(@"locking screens");
-		TPMessage *message = [TPMessage messageWithType:TPControlLockType];
-		[[clientController currentConnection] sendMessage:message];
+		[self _syncStatusMessageType:TPControlLockType];
 	}
 }
 
@@ -283,10 +495,8 @@ void TPLogWrite(NSString *format, ...)
 	TPLog(@"screens went to sleep");
 	DebugLog(@"sleeping screens");
 	[self _invalidateTimer];
-	TPClientController * clientController = [TPClientController defaultController];
-	TPMessage *message = [TPMessage messageWithType:TPControlSleepType];
-	if ([clientController currentConnection] != nil && [[TPPreferencesManager sharedPreferencesManager] boolForPref:SYNC_SLEEP_STATUS]) {
-		[[clientController currentConnection] sendMessage:message];
+	if([[TPPreferencesManager sharedPreferencesManager] boolForPref:SYNC_SLEEP_STATUS]) {
+		[self _syncStatusMessageType:TPControlSleepType];
 	}
 }
 
@@ -335,7 +545,7 @@ void TPLogWrite(NSString *format, ...)
 {
 	TPLog(@"computer going to sleep");
 	if([[TPClientController defaultController] isControlling])
-		[[TPClientController defaultController] stopControl];
+		[[TPClientController defaultController] stopControlWithDisconnect:YES];
 
 	if([[TPServerController defaultController] allowControl])
 		[[TPServerController defaultController] stopSharing];
@@ -392,6 +602,14 @@ void TPLogWrite(NSString *format, ...)
 	   input; injected events do not clear that state (2026-12-17). */
 	[[TPServerController defaultController] restoreCursorAfterWake];
 	
+	/* Idle status connections kept across the sleep are dead sockets; drop them
+	   before waking the peer, otherwise the wake message is swallowed by the
+	   half-open connection. */
+	[TPStatusSyncLink resetAllLinks];
+	
+	if([[TPPreferencesManager sharedPreferencesManager] boolForPref:SYNC_SLEEP_STATUS])
+		[self _syncStatusMessageType:TPControlWakeType];
+	
 	if(!full)
 		return;
 	
@@ -412,6 +630,21 @@ void TPLogWrite(NSString *format, ...)
 		[serverController stopSharing];
 		[serverController startSharing];
 	}
+}
+
+/* Lock/sleep/wake notifications go over the cached control connection when one
+   exists (the legacy path), otherwise over an on-demand status link to every
+   paired online Mac. */
+- (void)_syncStatusMessageType:(TPMsgType)type
+{
+	TPNetworkConnection * connection = [[TPClientController defaultController] currentConnection];
+	if(connection != nil) {
+		[connection sendMessage:[TPMessage messageWithType:type]];
+		return;
+	}
+	
+	[TPStatusSyncLink sendMessageType:type
+						toPeeredHosts:[[TPHostsManager defaultManager] hostsWithState:TPHostPeeredOnlineState]];
 }
 
 - (void)networkConfigurationDidChange:(TPNetworkConfigurationWatcher*)watcher

@@ -1,7 +1,7 @@
 # teleport-pro
 ## A Virtual KVM for macOS
 
-[![Release](https://img.shields.io/badge/release-v1.4.14-blue)](https://github.com/Zomnus/teleport-pro/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.4.15-blue)](https://github.com/Zomnus/teleport-pro/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%2012%2B-lightgrey)](#installation)
 
 Use one keyboard and pointing device to control multiple Macs.
@@ -11,9 +11,9 @@ Use one keyboard and pointing device to control multiple Macs.
 
 ---
 
-## 本次优化说明（v1.4 → v1.4.14）
+## 本次优化说明（v1.4 → v1.4.15）
 
-本仓库 fork 自 [johndbritton/teleport](https://github.com/johndbritton/teleport)（原始作者 [abyssoft](https://github.com/abyssoft)）。上游已停止维护，本项目独立维护、不再与上游同步，仅保留来源记录。针对两台 Mac 之间切换键鼠时的「顺滑度」完成了一轮性能优化与稳定性修复，当前版本为 **v1.4.14**。
+本仓库 fork 自 [johndbritton/teleport](https://github.com/johndbritton/teleport)（原始作者 [abyssoft](https://github.com/abyssoft)）。上游已停止维护，本项目独立维护、不再与上游同步，仅保留来源记录。针对两台 Mac 之间切换键鼠时的「顺滑度」完成了一轮性能优化与稳定性修复，当前版本为 **v1.4.15**。
 
 完整的技术分析、延迟拆解、风险与实施记录见：
 
@@ -161,10 +161,18 @@ Use one keyboard and pointing device to control multiple Macs.
 - 设置页顶部的 “Synchronize pasteboard” 勾选项与菜单栏同名项已移除，为 Takeover 控制让位；剪贴板同步逻辑保留（默认开启）。
 - 协议未变，`PROTOCOL_VERSION` 仍为 21。
 
+#### v1.4.15 修复：静默模式下的锁屏 / 睡眠同步与剪贴板默认关闭
+
+- 现象：Takeover 设为 Silent 后，两台 Mac 之间已配置的「Sync lock status / Sync sleep status」不再生效。
+  - 根因：同步消息只会通过控制连接（`currentConnection`）发送，而静默模式不越过屏幕边缘，从不建立该连接；同时锁屏处理先停止控制、后判断连接，锁屏消息从未发出。此外 v1.4.13 引入的透明重连会在锁屏 / 休眠时尝试重新接管对端。
+  - 修复：新增按配对在线主机维护的按需状态通道，没有控制连接时也能送达锁屏、息屏与唤醒消息；锁屏 / 休眠改为直接结束会话（不触发重连），唤醒恢复时重建通道并通知对端点亮屏幕。
+- 剪贴板：“Synchronize pasteboard” 配置已移除，剪贴板同步默认关闭（仍可在单台主机的 Options 中按需开启）。
+- 协议未变，`PROTOCOL_VERSION` 仍为 21。
+
 ### 兼容性提示
 
 - `PROTOCOL_VERSION = 21`：两台 Mac 必须同时升级到 v1.4.x，否则会提示协议版本不匹配（预期行为，避免新旧混用导致事件格式错乱）。
-- v1.4.4 ~ v1.4.14 均未改动协议，与 v1.4.2 / v1.4.3 可互通。
+- v1.4.4 ~ v1.4.15 均未改动协议，与 v1.4.2 / v1.4.3 可互通。
 - UDP 指针通道是可选项：两端都升级时自动启用，任一条件不满足（旧版本、防火墙、端口占用）都会自动回落到纯 TCP，不需要手动配置。
 - 首次运行仍需在「系统设置 → 隐私与安全性 → 辅助功能」中授权。
 

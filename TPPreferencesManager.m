@@ -124,7 +124,7 @@ static TPPreferencesManager * _sharedPreferencesManager = nil;
 		
 		_userDefaultsController = [[NSUserDefaultsController alloc] initWithDefaults:defaults initialValues:nil];
 		
-		[_userDefaultsController setInitialValues:@{SHARE_PASTEBOARD: @YES,
+		[_userDefaultsController setInitialValues:@{SHARE_PASTEBOARD: @NO,
 												   SYNC_LOCK_STATUS: @NO,
 												   SYNC_SLEEP_STATUS: @NO,
 												   ALLOW_CONTROL: @NO,
